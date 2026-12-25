@@ -85,7 +85,11 @@ fun DetalleMovimientoScreen(
         initialPage = paginaInicio,
         pageCount = { items.size }
     )
-
+    LaunchedEffect(movimiento.id, paginaInicio) {
+        if (pagerState.currentPage != paginaInicio) {
+            pagerState.scrollToPage(paginaInicio)
+        }
+    }
     // Vibración suave cada vez que cambia de página para confirmar el paso
     LaunchedEffect(pagerState.settledPage) {
         if (items.size > 1) {

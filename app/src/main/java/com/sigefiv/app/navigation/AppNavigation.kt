@@ -619,7 +619,6 @@ fun AppNavigation(
                             val movimientosPeriodo by periodosViewModel.movimientos.collectAsState()
                             val filtroPeriodo by periodosViewModel.filtroMovimientos.collectAsState()
 
-                            // Respetamos el filtro activo (Todos, Ingresos o Egresos) si el movimiento pertenece a esa lista
                             val listaParaCarrusel = remember(movimientosPeriodo, filtroPeriodo, mov) {
                                 val filtrados = when (filtroPeriodo) {
                                     "Ingresos" -> movimientosPeriodo.filter { it.tipo.trim().startsWith("ingreso", ignoreCase = true) }
@@ -629,9 +628,14 @@ fun AppNavigation(
                                 if (filtrados.any { it.id == mov.id }) filtrados else listOf(mov)
                             }
 
+                            val indiceInicial = remember(listaParaCarrusel, mov.id) {
+                                listaParaCarrusel.indexOfFirst { it.id == mov.id }.coerceAtLeast(0)
+                            }
+
                             DetalleMovimientoScreen(
                                 movimiento = mov,
                                 movimientosLista = listaParaCarrusel,
+                                indiceInicial = indiceInicial,
                                 periodoNombre = mov.periodo?.nombre_completo
                                     ?: periodoDetalle?.nombre_completo
                                     ?: periodo?.nombre,
