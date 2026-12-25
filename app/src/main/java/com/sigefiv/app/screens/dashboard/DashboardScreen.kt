@@ -2,10 +2,14 @@
 
 package com.sigefiv.app.screens.dashboard
 
+import android.app.Activity
 import android.content.Context
-import androidx.compose.animation.AnimatedVisibility
+import android.content.ContextWrapper
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,11 +39,13 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,11 +55,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,8 +73,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.sigefiv.app.R
 import com.sigefiv.app.data.SessionManager
 import com.sigefiv.app.data.model.Movimiento
@@ -78,36 +89,61 @@ import com.sigefiv.app.ui.theme.SeasonalTheme
 import com.sigefiv.app.viewmodel.DashboardViewModel
 import com.sigefiv.app.viewmodel.MovimientosViewModel
 import java.util.Calendar
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.togetherWith
-/*
-|--------------------------------------------------------------------------
-| COLORES SIGEFIV PROFESIONALES
-|--------------------------------------------------------------------------
-*/
+import java.util.Locale
 
-private val VerdeCorporativoOscuro = Color(0xFF0F4C3A)
-private val VerdeCorporativoMedio = Color(0xFF15803D)
-private val VerdeGrisaceoTenue = Color(0xFFF0FDF4)
+private val PeruLocale = Locale("es", "PE")
 
-private val TextoOscuro = Color(0xFF0F172A)
-private val TextoGris = Color(0xFF64748B)
-private val GrisBorde = Color(0xFFE2E8F0)
+private data class DashboardPalette(
+    val brandDark: Color,
+    val brandMedium: Color,
+    val periodContainer: Color,
+    val income: Color,
+    val expense: Color,
+    val border: Color
+)
 
-private val VerdeIngreso = Color(0xFF16A34A)
-private val RojoEgreso = Color(0xFFDC2626)
+@Composable
+private fun rememberDashboardPalette(darkTheme: Boolean): DashboardPalette {
+    val scheme = MaterialTheme.colorScheme
+    return remember(darkTheme, scheme) {
+        if (darkTheme) {
+            DashboardPalette(
+                brandDark = scheme.onBackground,
+                brandMedium = Color(0xFF4ADE80),
+                periodContainer = scheme.surfaceVariant.copy(alpha = 0.55f),
+                income = Color(0xFF4ADE80),
+                expense = Color(0xFFF87171),
+                border = scheme.outlineVariant.copy(alpha = 0.35f)
+            )
+        } else {
+            DashboardPalette(
+                brandDark = Color(0xFF0F4C3A),
+                brandMedium = Color(0xFF15803D),
+                periodContainer = Color(0xFFF0FDF4),
+                income = Color(0xFF16A34A),
+                expense = Color(0xFFDC2626),
+                border = scheme.outlineVariant.copy(alpha = 0.7f)
+            )
+        }
+    }
+}
 
-/*
-|--------------------------------------------------------------------------
-| DASHBOARD
-|--------------------------------------------------------------------------
-*/
+private fun formatSoles(monto: Double): String =
+    String.format(PeruLocale, "S/ %,.2f", monto)
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @Composable
 fun DashboardScreen(
     context: Context,
     dashboardViewModel: DashboardViewModel,
     movimientosViewModel: MovimientosViewModel,
+    cargandoMovimientos: Boolean = false,
+    protegerCapturas: Boolean = true,
     notificacionesNoLeidas: Int = 0,
     onNotificacionesClick: () -> Unit = {},
     onMovimientosClick: () -> Unit = {},
@@ -120,25 +156,43 @@ fun DashboardScreen(
     darkTheme: Boolean = false,
     onThemeToggle: () -> Unit = {}
 ) {
-    val sessionManager = remember { SessionManager(context) }
+    val palette = rememberDashboardPalette(darkTheme)
+    val appContext = remember(context) { context.applicationContext }
+    val sessionManager = remember(appContext) { SessionManager(appContext) }
 
     val nombreUsuario by sessionManager.nombre.collectAsState(initial = "Usuario")
     val seudonimo by sessionManager.seudonimo.collectAsState(initial = null)
-    val rol by sessionManager.rol.collectAsState(initial = null)
-
     val permisos by sessionManager.permisos.collectAsState(initial = emptySet())
+
     val puedeUsarZoe = "zoe.llamada" in permisos
+    // Ajusta el slug exacto al permiso que emita tu backend Laravel
+    val puedeVerMovimientos = "movimientos.ver" in permisos
 
     val nombreMostrar = seudonimo?.trim()?.takeIf { it.isNotEmpty() }
-        ?: (nombreUsuario?.trim()?.takeIf { it.isNotEmpty() } ?: "Usuario")
-
-    val puedeVerMovimientos = rol?.equals("Tesorero", ignoreCase = true) == true
+        ?: nombreUsuario?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "Usuario"
 
     val periodo by dashboardViewModel.periodo.collectAsState()
     val movimientos by dashboardViewModel.movimientos.collectAsState()
 
-    LaunchedEffect(Unit) {
+    // Bloquea capturas y vista previa en apps recientes mientras se muestran montos
+    DisposableEffect(context, protegerCapturas) {
+        val window = context.findActivity()?.window
+        if (protegerCapturas) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            if (protegerCapturas) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
         dashboardViewModel.cargarDashboard()
+    }
+
+    LaunchedEffect(Unit) {
         NotificacionEventBus.movimientoActualizado.collect {
             dashboardViewModel.cargarDashboard()
         }
@@ -149,25 +203,22 @@ fun DashboardScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "SIGEFIV",
-                            color = if (darkTheme) Color.White else VerdeCorporativoOscuro,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 20.sp,
-                            letterSpacing = 0.5.sp
-                        )
-                    }
+                    Text(
+                        text = "SIGEFIV",
+                        color = palette.brandDark,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 20.sp,
+                        letterSpacing = 0.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 },
                 navigationIcon = {
                     IconButton(onClick = onOpenDrawer) {
                         Icon(
                             imageVector = Icons.Outlined.Menu,
                             contentDescription = "Abrir menú",
-                            tint = if (darkTheme) Color.White else TextoOscuro
+                            tint = MaterialTheme.colorScheme.onBackground
                         )
                     }
                 },
@@ -176,7 +227,7 @@ fun DashboardScreen(
                         Icon(
                             imageVector = if (darkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
                             contentDescription = if (darkTheme) "Modo claro" else "Modo oscuro",
-                            tint = if (darkTheme) Color.White else TextoGris
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
@@ -184,8 +235,8 @@ fun DashboardScreen(
                         IconButton(onClick = onSigiClick) {
                             Icon(
                                 imageVector = Icons.Outlined.SmartToy,
-                                contentDescription = "Sigi inteligente",
-                                tint = if (darkTheme) Color.White else VerdeCorporativoMedio
+                                contentDescription = "Zoe asistente",
+                                tint = palette.brandMedium
                             )
                         }
                     }
@@ -198,16 +249,16 @@ fun DashboardScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Notifications,
                                 contentDescription = "Notificaciones",
-                                tint = if (darkTheme) Color.White else TextoOscuro
+                                tint = MaterialTheme.colorScheme.onBackground
                             )
                         }
 
                         if (notificacionesNoLeidas > 0) {
                             Box(
                                 modifier = Modifier
-                                    .size(16.dp)
-                                    .offset(x = 6.dp, y = (-6).dp)
-                                    .background(RojoEgreso, shape = CircleShape),
+                                    .size(18.dp)
+                                    .offset(x = 7.dp, y = (-7).dp)
+                                    .background(palette.expense, shape = CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -215,7 +266,8 @@ fun DashboardScreen(
                                     color = Color.White,
                                     fontSize = 8.sp,
                                     fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -244,19 +296,14 @@ fun DashboardScreen(
             nombreUsuario = nombreMostrar,
             periodo = periodo,
             movimientos = movimientos,
-            cargandoMovimientos = false,
+            cargandoMovimientos = cargandoMovimientos,
             puedeVerMovimientos = puedeVerMovimientos,
             onMovimientosClick = onMovimientosClick,
+            palette = palette,
             darkTheme = darkTheme
         )
     }
 }
-
-/*
-|--------------------------------------------------------------------------
-| CONTENIDO DEL DASHBOARD
-|--------------------------------------------------------------------------
-*/
 
 @Composable
 private fun DashboardContenido(
@@ -267,31 +314,26 @@ private fun DashboardContenido(
     cargandoMovimientos: Boolean,
     puedeVerMovimientos: Boolean,
     onMovimientosClick: () -> Unit,
+    palette: DashboardPalette,
     darkTheme: Boolean
 ) {
     val scrollState = rememberScrollState()
-    val temporada = SeasonalTheme.getSeason()
+    val temporada = remember { SeasonalTheme.getSeason() }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        if (temporada == AppSeason.FIESTAS_PATRIAS) {
-            Image(
-                painter = painterResource(id = R.drawable.bandera_fiestas_patrias),
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter),
-                contentScale = ContentScale.FillWidth,
-                alpha = 0.12f
-            )
+        val fondoRes = when (temporada) {
+            AppSeason.FIESTAS_PATRIAS -> R.drawable.bandera_fiestas_patrias
+            AppSeason.NAVIDAD -> R.drawable.fondo_navidad_dashboard
+            else -> null
         }
 
-        if (temporada == AppSeason.NAVIDAD) {
+        if (fondoRes != null) {
             Image(
-                painter = painterResource(id = R.drawable.fondo_navidad_dashboard),
+                painter = painterResource(id = fondoRes),
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -312,21 +354,23 @@ private fun DashboardContenido(
                 nombreUsuario
                     .trim()
                     .split("\\s+".toRegex())
-                    .firstOrNull()
-                    ?.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+                    .firstOrNull { it.isNotEmpty() }
+                    ?.replaceFirstChar { ch ->
+                        if (ch.isLowerCase()) ch.titlecase(PeruLocale) else ch.toString()
+                    }
                     ?: "Usuario"
             }
 
             val saludo = remember(primerNombre) {
                 val hora = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                 when {
-                    hora < 12 -> "¡Buenos días, $primerNombre! ☀️"
-                    hora < 18 -> "¡Buenas tardes, $primerNombre! 😊"
-                    else -> "¡Buenas noches, $primerNombre! 🌙"
+                    hora < 12 -> "¡Buenos días, $primerNombre!"
+                    hora < 18 -> "¡Buenas tardes, $primerNombre!"
+                    else -> "¡Buenas noches, $primerNombre!"
                 }
             }
 
-            val frasesBienvenida = remember {
+            val fraseBienvenida = remember {
                 listOf(
                     "Aquí tienes tu información actualizada",
                     "Tus finanzas y cuentas están al día",
@@ -334,9 +378,8 @@ private fun DashboardContenido(
                     "Resumen de ingresos y egresos preparado",
                     "Panel listo con los últimos movimientos",
                     "Todo preparado para gestionar hoy"
-                )
+                ).random()
             }
-            val fraseAleatoria = remember { frasesBienvenida.random() }
 
             Column {
                 Text(
@@ -344,14 +387,15 @@ private fun DashboardContenido(
                     color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp
+                    letterSpacing = (-0.5).sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = fraseAleatoria,
-                    color = TextoGris,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Normal
+                    text = fraseBienvenida,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp
                 )
             }
 
@@ -367,25 +411,25 @@ private fun DashboardContenido(
                 ResumenCard(
                     modifier = Modifier.weight(1f),
                     titulo = "Ingresos",
-                    monto = "S/ %,.2f".format(periodo?.ingresos ?: 0.0),
+                    monto = formatSoles(periodo?.ingresos ?: 0.0),
                     icono = Icons.Outlined.ArrowUpward,
-                    color = VerdeIngreso,
+                    color = palette.income,
                     darkTheme = darkTheme
                 )
 
                 ResumenCard(
                     modifier = Modifier.weight(1f),
                     titulo = "Egresos",
-                    monto = "S/ %,.2f".format(periodo?.egresos ?: 0.0),
+                    monto = formatSoles(periodo?.egresos ?: 0.0),
                     icono = Icons.Outlined.ArrowDownward,
-                    color = RojoEgreso,
+                    color = palette.expense,
                     darkTheme = darkTheme
                 )
             }
 
             FiltroPeriodo(
                 periodo = periodo,
-                darkTheme = darkTheme
+                palette = palette
             )
 
             Row(
@@ -403,41 +447,45 @@ private fun DashboardContenido(
                 if (puedeVerMovimientos) {
                     Text(
                         text = "Ver todos",
-                        color = VerdeCorporativoMedio,
+                        color = palette.brandMedium,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable { onMovimientosClick() }
+                            .clickable(onClick = onMovimientosClick)
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                movimientos.forEach { movimiento ->
-                    MovimientoItem(
-                        movimiento = movimiento,
-                        darkTheme = darkTheme
+            when {
+                cargandoMovimientos -> {
+                    EstadoMovimientosCard(
+                        cargando = true,
+                        titulo = "Actualizando movimientos...",
+                        subtitulo = "Consultando el resumen del período actual",
+                        palette = palette
                     )
                 }
 
-                if (cargandoMovimientos) {
-                    Text(
-                        text = "Cargando movimientos...",
-                        color = TextoGris,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
+                movimientos.isEmpty() -> {
+                    EstadoMovimientosCard(
+                        cargando = false,
+                        titulo = "Sin movimientos registrados",
+                        subtitulo = "Los ingresos y egresos recientes aparecerán aquí.",
+                        palette = palette
                     )
-                } else if (movimientos.isEmpty()) {
-                    Text(
-                        text = "No hay movimientos para mostrar.",
-                        color = TextoGris,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
+                }
+
+                else -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        movimientos.forEach { movimiento ->
+                            MovimientoItem(
+                                movimiento = movimiento,
+                                palette = palette
+                            )
+                        }
+                    }
                 }
             }
 
@@ -446,33 +494,24 @@ private fun DashboardContenido(
     }
 }
 
-/*
-|--------------------------------------------------------------------------
-| TARJETA DE SALDO
-|--------------------------------------------------------------------------
-*/
-
 @Composable
 private fun SaldoCard(
     periodo: PeriodoDashboard?,
     darkTheme: Boolean
 ) {
-    var saldoVisible by remember { mutableStateOf(true) }
+    // Oculto por defecto para evitar exposición visual al abrir la app
+    var saldoVisible by rememberSaveable { mutableStateOf(false) }
 
     val gradienteFondo = if (darkTheme) {
-        Brush.linearGradient(
-            colors = listOf(Color(0xFF064E3B), Color(0xFF0F766E))
-        )
+        Brush.linearGradient(colors = listOf(Color(0xFF064E3B), Color(0xFF0F766E)))
     } else {
-        Brush.linearGradient(
-            colors = listOf(Color(0xFF063A2B), Color(0xFF145E45))
-        )
+        Brush.linearGradient(colors = listOf(Color(0xFF063A2B), Color(0xFF145E45)))
     }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .height(140.dp),
+            .height(144.dp),
         shape = RoundedCornerShape(20.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
@@ -486,7 +525,7 @@ private fun SaldoCard(
                     .fillMaxSize()
                     .background(
                         Brush.radialGradient(
-                            colors = listOf(Color.White.copy(alpha = 0.05f), Color.Transparent),
+                            colors = listOf(Color.White.copy(alpha = 0.06f), Color.Transparent),
                             radius = 400f
                         )
                     )
@@ -496,7 +535,7 @@ private fun SaldoCard(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
@@ -509,23 +548,23 @@ private fun SaldoCard(
                     ) {
                         Text(
                             text = "SALDO DISPONIBLE",
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = Color.White.copy(alpha = 0.78f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.sp
                         )
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(30.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.12f))
+                                .background(Color.White.copy(alpha = 0.14f))
                                 .clickable { saldoVisible = !saldoVisible },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (saldoVisible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                imageVector = if (saldoVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                 contentDescription = if (saldoVisible) "Ocultar saldo" else "Mostrar saldo",
-                                tint = Color.White.copy(alpha = 0.9f),
+                                tint = Color.White.copy(alpha = 0.92f),
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -533,23 +572,23 @@ private fun SaldoCard(
 
                     Spacer(modifier = Modifier.height(4.dp))
 
-                    androidx.compose.animation.AnimatedContent(
+                    AnimatedContent(
                         targetState = saldoVisible,
-                        transitionSpec = {
-                            fadeIn() togetherWith fadeOut()
-                        },
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
                         label = "AnimacionSaldo"
                     ) { visible ->
+                        val textoSaldo = if (visible) {
+                            formatSoles(periodo?.saldo_final ?: 0.0)
+                        } else {
+                            "S/ ••••••"
+                        }
                         Text(
-                            text = if (visible) {
-                                "S/ %,.2f".format(periodo?.saldo_final ?: 0.0)
-                            } else {
-                                "S/ ••••••"
-                            },
+                            text = textoSaldo,
                             color = Color.White,
-                            fontSize = 28.sp,
+                            fontSize = if (textoSaldo.length > 13) 22.sp else 27.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -559,7 +598,9 @@ private fun SaldoCard(
                         text = periodo?.nombre ?: "Sin período",
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -574,7 +615,7 @@ private fun SaldoCard(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.AccountBalanceWallet,
-                        contentDescription = "Billetera",
+                        contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(26.dp)
                     )
@@ -583,12 +624,6 @@ private fun SaldoCard(
         }
     }
 }
-
-/*
-|--------------------------------------------------------------------------
-| TARJETA DE RESUMEN
-|--------------------------------------------------------------------------
-*/
 
 @Composable
 private fun ResumenCard(
@@ -602,7 +637,7 @@ private fun ResumenCard(
     val fondoCard = if (darkTheme) {
         MaterialTheme.colorScheme.surface
     } else {
-        color.copy(alpha = 0.04f)
+        color.copy(alpha = 0.05f)
     }
 
     Card(
@@ -615,7 +650,11 @@ private fun ResumenCard(
             modifier = Modifier
                 .border(
                     width = 1.dp,
-                    color = if (darkTheme) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f) else color.copy(alpha = 0.15f),
+                    color = if (darkTheme) {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    } else {
+                        color.copy(alpha = 0.18f)
+                    },
                     shape = RoundedCornerShape(16.dp)
                 )
                 .padding(horizontal = 14.dp, vertical = 12.dp)
@@ -650,32 +689,25 @@ private fun ResumenCard(
                 Text(
                     text = monto,
                     color = color,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
     }
 }
 
-/*
-|--------------------------------------------------------------------------
-| INDICADOR DE PERÍODO
-|--------------------------------------------------------------------------
-*/
-
 @Composable
 private fun FiltroPeriodo(
     periodo: PeriodoDashboard?,
-    darkTheme: Boolean
+    palette: DashboardPalette
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (darkTheme) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f) else VerdeGrisaceoTenue
-        ),
+        colors = CardDefaults.cardColors(containerColor = palette.periodContainer),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
@@ -689,49 +721,106 @@ private fun FiltroPeriodo(
                 modifier = Modifier
                     .size(36.dp)
                     .background(
-                        color = VerdeCorporativoMedio.copy(alpha = 0.12f),
+                        color = palette.brandMedium.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(10.dp)
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Outlined.CalendarToday,
-                    contentDescription = "Periodo actual",
-                    tint = VerdeCorporativoMedio,
+                    contentDescription = "Período actual",
+                    tint = palette.brandMedium,
                     modifier = Modifier.size(20.dp)
                 )
             }
 
             Column {
                 Text(
-                    text = "Periodo actual",
-                    color = if (darkTheme) Color.LightGray else TextoGris,
+                    text = "Período actual",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
                     text = periodo?.nombre ?: "Sin período",
-                    color = if (darkTheme) Color.White else VerdeCorporativoOscuro,
+                    color = palette.brandDark,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
     }
 }
 
-/*
-|--------------------------------------------------------------------------
-| ÍTEM DE MOVIMIENTO
-|--------------------------------------------------------------------------
-*/
+@Composable
+private fun EstadoMovimientosCard(
+    cargando: Boolean,
+    titulo: String,
+    subtitulo: String,
+    palette: DashboardPalette
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (cargando) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(26.dp),
+                    strokeWidth = 2.5.dp,
+                    color = palette.brandMedium
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .background(palette.brandMedium.copy(alpha = 0.1f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ReceiptLong,
+                        contentDescription = null,
+                        tint = palette.brandMedium,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = titulo,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = subtitulo,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
 
 @Composable
 private fun MovimientoItem(
     movimiento: Movimiento,
-    darkTheme: Boolean
+    palette: DashboardPalette
 ) {
     val ingreso = movimiento.tipo.equals("Ingreso", ignoreCase = true)
+    val accent = if (ingreso) palette.income else palette.expense
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -741,11 +830,7 @@ private fun MovimientoItem(
     ) {
         Row(
             modifier = Modifier
-                .border(
-                    width = 1.dp,
-                    color = if (darkTheme) Color.Transparent else GrisBorde,
-                    shape = RoundedCornerShape(12.dp)
-                )
+                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
                 .fillMaxWidth()
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -754,15 +839,15 @@ private fun MovimientoItem(
                 modifier = Modifier
                     .size(36.dp)
                     .background(
-                        color = if (ingreso) VerdeIngreso.copy(alpha = 0.1f) else RojoEgreso.copy(alpha = 0.1f),
+                        color = accent.copy(alpha = 0.12f),
                         shape = RoundedCornerShape(8.dp)
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (ingreso) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward,
-                    contentDescription = movimiento.concepto,
-                    tint = if (ingreso) VerdeIngreso else RojoEgreso,
+                    contentDescription = if (ingreso) "Ingreso" else "Egreso",
+                    tint = accent,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -771,10 +856,14 @@ private fun MovimientoItem(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = movimiento.concepto.replaceFirstChar { it.uppercase() },
+                    text = movimiento.concepto.replaceFirstChar {
+                        if (it.isLowerCase()) it.titlecase(PeruLocale) else it.toString()
+                    },
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 Row(
@@ -783,28 +872,34 @@ private fun MovimientoItem(
                 ) {
                     Text(
                         text = movimiento.fecha ?: "Sin fecha",
-                        color = TextoGris,
-                        fontSize = 11.sp
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp,
+                        maxLines = 1
                     )
                     Text(
                         text = "•",
-                        color = TextoGris,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.sp
                     )
                     Text(
                         text = movimiento.categoria ?: "General",
-                        color = VerdeCorporativoMedio,
+                        color = palette.brandMedium,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
+            Spacer(modifier = Modifier.width(8.dp))
+
             Text(
-                text = if (ingreso) "+ S/ %,.2f".format(movimiento.monto) else "- S/ %,.2f".format(movimiento.monto),
-                color = if (ingreso) VerdeIngreso else RojoEgreso,
+                text = (if (ingreso) "+ " else "- ") + formatSoles(movimiento.monto),
+                color = accent,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.ExtraBold
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
             )
         }
     }
